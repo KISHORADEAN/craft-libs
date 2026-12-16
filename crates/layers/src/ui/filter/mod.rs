@@ -11,7 +11,7 @@ pub(crate) mod stories;
 mod switch;
 
 use craft_behavior::{EditEvent, IconId, Mixed, SelectionChange};
-use craft_theme::{ControlSize, LabelColor};
+use craft_theme::{ControlSize, LabelColor, Mode};
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Entry, MemoProps, NoValue, Outcome, PlainData, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing};
@@ -30,8 +30,25 @@ use egui::{Response, Ui};
 use super::panel::LayerSelect;
 use super::tree::{LayerInfo, LayerKind, LayerPart, LayerTree};
 
-/// What the Layers panel filters by: the filter bar's type select, Photoshop's types in its order
-/// (Selected waits for the feature that needs it).
+/// The Smart Object glyph of a theme's mode: in a light theme its front square is hollow, with a second page behind
+/// it. Only the mode chooses it, never the button's hover, press or dimmed state (photocraft#18649).
+pub(crate) fn smart_object_icon(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Light => "layer_kind_smart_object_light",
+        Mode::Dark => "layer_kind_smart_object",
+    }
+}
+
+/// The linked-in-library button's glyph of a theme's mode: a light theme adds the same second-page cue as
+/// [`smart_object_icon`] (photocraft#18649).
+fn smart_library_icon(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Light => "layer_kind_smart_object_library_light",
+        Mode::Dark => "layer_kind_smart_object_library",
+    }
+}
+
+/// What the Layers panel filters by: the filter bar's type select, Photoshop's types in its order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, MemoProps)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -49,8 +66,10 @@ pub enum FilterBy {
     Attribute,
     /// One label colour (or none), picked in a select.
     Color,
-    /// Smart objects by source, toggled with three buttons.
+    /// Smart objects by source, toggled with four buttons.
     SmartObject,
+    /// The selected layers, without the groups that hold them; no controls.
+    Selected,
     /// The artboards that hold the selected layers; no controls.
     Artboard,
     /// Every group with its contents; no controls.
@@ -61,7 +80,7 @@ pub enum FilterBy {
 
 impl FilterBy {
     /// Every type, in the type select's order.
-    pub const ALL: [FilterBy; 10] = [
+    pub const ALL: [FilterBy; 11] = [
         FilterBy::Kind,
         FilterBy::Name,
         FilterBy::Effect,
@@ -69,6 +88,7 @@ impl FilterBy {
         FilterBy::Attribute,
         FilterBy::Color,
         FilterBy::SmartObject,
+        FilterBy::Selected,
         FilterBy::Artboard,
         FilterBy::Group,
         FilterBy::Objects,
@@ -451,8 +471,13 @@ pub enum SmartSource {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum SmartKind {
+    /// Linked to an item in a library, not to a file: only the app knows; the generic rule lists none.
+    Library,
     /// Linked to a file.
     Linked,
+    /// Linked to a file that changed since the layer last read it: only the app knows
+    /// ([`LayerTree::listed`]); the generic rule lists none.
+    OutOfDate,
     /// Linked to a file that is not there: only the app knows ([`LayerTree::listed`]); the generic
     /// rule lists none.
     Missing,
@@ -462,7 +487,7 @@ pub enum SmartKind {
 
 impl SmartKind {
     /// Every kind, in the filter bar's order.
-    pub const ALL: [SmartKind; 3] = [SmartKind::Linked, SmartKind::Missing, SmartKind::Embedded];
+    pub const ALL: [SmartKind; 5] = [SmartKind::Library, SmartKind::Linked, SmartKind::OutOfDate, SmartKind::Missing, SmartKind::Embedded];
 }
 
 /// The filter's criteria. The app stores it (PhotoCraft: in `UiState`, not saved with the
@@ -518,7 +543,7 @@ impl Default for LayerFilter {
 }
 
 impl LayerFilter {
-    /// Whether the panel is filtered. As Photoshop, Effect, Mode, Attribute, Color, Artboard and
+    /// Whether the panel is filtered. As Photoshop, Effect, Mode, Attribute, Color, Selected, Artboard and
     /// Group always filter (by Bevel & Emboss, Normal, Visible and no colour at first); Kind and
     /// Smart Object only once a toggle is on, Name only once the trimmed text is not empty, Objects once
     /// something is ticked or the name is not blank.
@@ -529,7 +554,9 @@ impl LayerFilter {
             FilterBy::Kind => !self.kinds.is_empty(),
             FilterBy::Name => !self.name.trim().is_empty(),
             FilterBy::SmartObject => !self.smart.is_empty(),
-            FilterBy::Effect | FilterBy::Mode | FilterBy::Attribute | FilterBy::Color | FilterBy::Artboard | FilterBy::Group => true,
+            FilterBy::Effect | FilterBy::Mode | FilterBy::Attribute | FilterBy::Color | FilterBy::Selected | FilterBy::Artboard | FilterBy::Group => {
+                true
+            }
             FilterBy::Objects => !self.objects.is_empty() || !self.states.is_empty() || !self.name.trim().is_empty(),
         }
     }
@@ -551,8 +578,8 @@ impl LayerFilter {
     /// group matches none). Name: `info.name` lowercased contains the trimmed `name` lowercased.
     /// Effect: `effect` is one of its [`effect_kinds`](LayerInfo::effect_kinds). Mode:
     /// `info.blend_key == mode`. Attribute: [`LayerAttribute::shows`]. Color: its label is
-    /// `color`. Smart Object: its [`smart`](LayerInfo::smart) source is toggled on (Missing lists
-    /// none here). Artboard and Group read the tree, so this lists every layer for them; use
+    /// `color`. Smart Object: its [`smart`](LayerInfo::smart) source is toggled on (Library, Out of Date
+    /// and Missing list none here). Selected, Artboard and Group read the tree, so this lists every layer for them; use
     /// [`LayerFilter::lists`]. Objects: one of the ticked `objects` and one of the ticked `states` (each
     /// group takes every row while nothing is ticked in it) and the name, all AND-ed.
     pub fn shows(&self, info: &LayerInfo) -> bool {
@@ -572,7 +599,7 @@ impl LayerFilter {
                 Some(SmartSource::Embedded) => self.smart.contains(&SmartKind::Embedded),
                 None => false,
             },
-            FilterBy::Artboard | FilterBy::Group => true,
+            FilterBy::Selected | FilterBy::Artboard | FilterBy::Group => true,
             FilterBy::Objects => {
                 (self.objects.is_empty() || self.objects.iter().any(|object| object.matches(info)))
                     && (self.states.is_empty() || self.states.iter().any(|state| state.matches(info)))
@@ -586,7 +613,10 @@ impl LayerFilter {
     /// group here, but the groups inside it are). Artboard: the layer is in the outermost artboard
     /// of a selected layer; every layer while nothing is selected or a selected layer is in no
     /// artboard. It reads the selection for each layer, so an app with large trees computes the
-    /// artboards once in its own `listed`. Every other type: [`LayerFilter::shows`].
+    /// artboards once in its own `listed`. Selected: the layer is selected now; an app that keeps
+    /// the layers selected when the type was picked (so a click on a listed row does not
+    /// change what is listed), answers from that set in its own `listed`. Every other type:
+    /// [`LayerFilter::shows`].
     pub fn lists<T: LayerTree + ?Sized>(&self, tree: &T, id: &T::Id) -> bool {
         // pc: crates/ui-egui/src/panels/layer_filter_ui/group.rs `listed`, layer_filter_ui.rs `board_rows`.
         match self.by {
@@ -607,6 +637,7 @@ impl LayerFilter {
                     _ => true,
                 }
             }
+            FilterBy::Selected => tree.selection().layers.contains(id),
             _ => self.shows(&tree.info(id)),
         }
     }
@@ -687,6 +718,7 @@ craft_ui::words! {
         attribute: "layerFilterBar.attribute" = "Attribute";
         color: "layerFilterBar.color" = "Color";
         smart_objects: "layerFilterBar.smartObjects" = "Smart Object";
+        selected: "layerFilterBar.selected" = "Selected";
         artboard: "layerFilterBar.artboard" = "Artboard";
         group: "layerFilterBar.group" = "Group";
         objects: "layerFilterBar.objects" = "Objects";
@@ -737,7 +769,9 @@ craft_ui::words! {
         /// The colour select's name.
         filter_color: "layerFilterBar.filterColor" = "Filter color";
         /// The smart object toggles' tooltips and names.
+        smart_library: "layerFilterBar.smartLibrary" = "Filter for smart objects linked in library";
         smart_linked: "layerFilterBar.smartLinked" = "Filter for smart objects linked locally";
+        smart_out_of_date: "layerFilterBar.smartOutOfDate" = "Filter for linked smart objects that are out of date";
         smart_missing: "layerFilterBar.smartMissing" = "Filter for linked smart objects that are missing";
         smart_embedded: "layerFilterBar.smartEmbedded" = "Filter for embedded smart objects";
         /// The Objects filter's funnel button.
@@ -768,7 +802,7 @@ craft_ui::words! {
 }
 
 /// PhotoCraft's filter row: the type select (Kind, Name, Effect, Mode, Attribute, Color, Smart
-/// Object, Artboard, Group), then that type's controls.
+/// Object, Selected, Artboard, Group), then that type's controls.
 ///
 /// ```ignore
 /// let out = LayerFilterBar::new(Bind::bound(&mut ui_state.layer_filter)).blend_modes(&modes).show(ui);
@@ -783,8 +817,8 @@ craft_ui::words! {
 ///   [`LayerAttribute::ALL`], or None and the label colours.
 /// - **Mode**: a [`Select`] with `blend_modes` (the layer modes, without Pass Through: a group set
 ///   to Pass Through is never listed by Mode).
-/// - **Smart Object**: three icon toggle buttons in [`SmartKind::ALL`] order, as Kind's.
-/// - **Artboard**, **Group**: no controls.
+/// - **Smart Object**: four icon toggle buttons in [`SmartKind::ALL`] order, as Kind's.
+/// - **Selected**, **Artboard**, **Group**: no controls.
 /// - **Objects**: a search field and a Filter button whose popover ticks object kinds and row states;
 ///   Clear All unticks both. The type select shows only when more than one type is offered.
 /// - **Switch** (when the host gives one, [`switch`](Self::switch)): a small vertical pill after the
@@ -900,7 +934,9 @@ impl<'a> LayerFilterBar<'a> {
             let response = Row::new().show(ui, |_, _| {}).output;
             return LayerFilterOutput { response, search_focused: false, changed: false, edit: None, switched: None };
         }
-        let words = Env::of(ui).words::<LayerFilterWords>();
+        let env = Env::of(ui);
+        let words = env.words::<LayerFilterWords>();
+        let (smart_icon, library_icon) = (smart_object_icon(env.view().mode()), smart_library_icon(env.view().mode()));
         let mut edit = None;
         let mut search_focused = false;
         let mut switched = None;
@@ -943,10 +979,10 @@ impl<'a> LayerFilterBar<'a> {
                 FilterBy::Kind => {
                     let kinds = [
                         (FilterKind::Pixel, "image", &words.pixel),
-                        (FilterKind::Adjustment, "adjustment_layer", &words.adjustment),
+                        (FilterKind::Adjustment, "layer_kind_adjustment", &words.adjustment),
                         (FilterKind::Type, "text", &words.type_layers),
-                        (FilterKind::Shape, "square", &words.shape),
-                        (FilterKind::SmartObject, "app_window", &words.smart_object),
+                        (FilterKind::Shape, "layer_kind_shape", &words.shape),
+                        (FilterKind::SmartObject, smart_icon, &words.smart_object),
                     ];
                     toggles(ui, &kinds, FilterKind::name, &mut next.kinds, live);
                 }
@@ -1001,14 +1037,16 @@ impl<'a> LayerFilterBar<'a> {
                 }
                 FilterBy::SmartObject => {
                     let kinds = [
+                        (SmartKind::Library, library_icon, &words.smart_library),
                         (SmartKind::Linked, "link", &words.smart_linked),
+                        (SmartKind::OutOfDate, "warning", &words.smart_out_of_date),
                         (SmartKind::Missing, "unlink", &words.smart_missing),
-                        (SmartKind::Embedded, "file", &words.smart_embedded),
+                        (SmartKind::Embedded, smart_icon, &words.smart_embedded),
                     ];
                     toggles(ui, &kinds, smart_salt, &mut next.smart, live);
                 }
-                // The selected layers pick the artboards; Group lists every group.
-                FilterBy::Artboard | FilterBy::Group => {}
+                // Selected lists the selection; the selected layers pick the artboards; Group lists every group.
+                FilterBy::Selected | FilterBy::Artboard | FilterBy::Group => {}
                 FilterBy::Objects => {
                     let mut field = TextField::search(words.search_layers.clone(), Bind::given(current.name.clone()))
                         .placeholder(words.search_all.clone())
@@ -1104,6 +1142,7 @@ fn type_label(by: FilterBy, words: &LayerFilterWords) -> &Label {
         FilterBy::Attribute => &words.attribute,
         FilterBy::Color => &words.color,
         FilterBy::SmartObject => &words.smart_objects,
+        FilterBy::Selected => &words.selected,
         FilterBy::Artboard => &words.artboard,
         FilterBy::Group => &words.group,
         FilterBy::Objects => &words.objects,
@@ -1112,7 +1151,9 @@ fn type_label(by: FilterBy, words: &LayerFilterWords) -> &Label {
 
 const fn smart_salt(kind: SmartKind) -> &'static str {
     match kind {
+        SmartKind::Library => "library",
         SmartKind::Linked => "linked",
+        SmartKind::OutOfDate => "out_of_date",
         SmartKind::Missing => "missing",
         SmartKind::Embedded => "embedded",
     }
