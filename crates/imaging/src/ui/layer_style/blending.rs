@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 
 use craft_behavior::EditEvents;
+use craft_theme::Srgba;
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft_ui::form::{Field, FieldGroup, SliderField, SliderFieldLayout, SliderFieldOutput};
@@ -29,6 +30,9 @@ pub(super) struct BlendingInput<'a> {
     pub channel_names: &'a [String],
     /// The blend modes the Blend Mode select offers; a separator entry divides the groups.
     pub blend_modes: &'a [Entry<String>],
+    /// The Blend If ramps' end colours by [`BlendIf::channel`](crate::layer_style::BlendIf::channel); a channel past
+    /// the end ramps to white.
+    pub blend_if_ramp_ends: &'a [Srgba],
 }
 
 /// What the Blending Options page reports in one pass.
@@ -104,7 +108,8 @@ impl BlendingOp {
 ///   Interior Effects as Group, Blend Clipped Layers as Group, Transparency Shapes Layer, Layer Mask Hides Effects,
 ///   Vector Mask Hides Effects).
 /// - Blend If (hidden with no entries): the "Blend If:" select ([`blend_if_entry_label`] names the entries), then
-///   for This Layer and Underlying Layer a [`BlendIfBar`] with its readout.
+///   for This Layer and Underlying Layer a [`BlendIfBar`] with its readout, both ramping to the shown entry's colour
+///   in `input.blend_if_ramp_ends` (white without one).
 ///
 /// Every control shows the style's value and reports its edit; the page maps the edits of the pass to edits of
 /// the style ([`style_edit`]) in `BlendingOutput::edit`.
@@ -188,10 +193,11 @@ pub(super) fn blending_page(ui: &mut Ui, input: &BlendingInput<'_>) -> BlendingO
                     }
                 });
                 let entry = b.blend_if[shown];
+                let ramp_end = input.blend_if_ramp_ends.get(entry.channel).copied().unwrap_or(Srgba::WHITE);
                 for (caption, underlying) in [(&words.this_layer, false), (&words.underlying_layer, true)] {
                     let range = if underlying { entry.underlying } else { entry.this_layer };
                     Stack::new().id_salt(("blendIf", shown, underlying)).show(ui, |ui, _| {
-                        let edit = BlendIfBar::new(caption.clone(), Bind::given(range)).show(ui);
+                        let edit = BlendIfBar::new(caption.clone(), Bind::given(range)).ramp_end(ramp_end).show(ui);
                         push(style_edit(&edit, style, |v: &BlendIfRange| {
                             StyleOp::Blending(BlendingOp::BlendIf { entry: shown, underlying, range: *v })
                         }));
