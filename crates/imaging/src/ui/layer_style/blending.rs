@@ -30,7 +30,7 @@ pub(super) struct BlendingInput<'a> {
     pub channel_names: &'a [String],
     /// The blend modes the Blend Mode select offers; a separator entry divides the groups.
     pub blend_modes: &'a [Entry<String>],
-    /// The Blend If ramps' end colours by [`BlendIf::channel`](crate::layer_style::BlendIf::channel); a channel past
+    /// The Blend If ramps' end colours by entry position, the key of the "Blend If:" select's labels; an entry past
     /// the end ramps to white.
     pub blend_if_ramp_ends: &'a [Srgba],
 }
@@ -193,7 +193,7 @@ pub(super) fn blending_page(ui: &mut Ui, input: &BlendingInput<'_>) -> BlendingO
                     }
                 });
                 let entry = b.blend_if[shown];
-                let ramp_end = input.blend_if_ramp_ends.get(entry.channel).copied().unwrap_or(Srgba::WHITE);
+                let ramp_end = input.blend_if_ramp_ends.get(shown).copied().unwrap_or(Srgba::WHITE);
                 for (caption, underlying) in [(&words.this_layer, false), (&words.underlying_layer, true)] {
                     let range = if underlying { entry.underlying } else { entry.this_layer };
                     Stack::new().id_salt(("blendIf", shown, underlying)).show(ui, |ui, _| {

@@ -159,9 +159,9 @@ impl<'a> LayerStyleDialog<'a> {
         }
     }
 
-    /// The colour each Blend If entry's bars ramp to from black, by the entry's
-    /// [`BlendIf::channel`](crate::layer_style::BlendIf::channel) (white, red, green, blue for Gray, Red, Green, Blue
-    /// in an RGB document). An entry past the end of `colors` ramps to white, as every entry does by default.
+    /// The colour each Blend If entry's bars ramp to from black, by the entry's position in the style's Blend If
+    /// list, the position its label in the "Blend If:" select goes by (white, red, green, blue for Gray, Red, Green,
+    /// Blue in an RGB document). An entry past the end of `colors` ramps to white, as every entry does by default.
     pub fn blend_if_ramp_ends(mut self, colors: &'a [Srgba]) -> Self {
         self.blend_if_ramp_ends = colors;
         self
