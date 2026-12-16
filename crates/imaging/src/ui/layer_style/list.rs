@@ -323,7 +323,7 @@ pub(super) fn effect_list(
         }
         let kind = lead.as_ref().and_then(kind_of).filter(|kind| kind.allows_several());
         let action = match (command, &lead) {
-            (LayerStyleCommand::AddInstance, Some(row)) if kind.is_some() => add(row),
+            (LayerStyleCommand::AddInstance, Some(row)) if kind.is_some_and(can_add) => add(row),
             (LayerStyleCommand::RemoveInstance, Some(EffectRow::Instance(id))) => {
                 kind.filter(|kind| draft.style.instances(*kind).count() > 1).map(|_| ListAction::Remove(*id))
             }

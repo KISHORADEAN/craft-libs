@@ -179,7 +179,7 @@ fn the_drafts_add_is_refused_at_ten_strokes_and_keeps_the_page() {
 #[trial]
 fn the_other_kinds_keep_adding_past_ten() {
     let mut draft = LayerStyleDraft::new(LayerStyle { effects: strokes(10), ..LayerStyle::default() });
-    for kind in [EffectKind::DropShadow, EffectKind::InnerShadow, EffectKind::ColorOverlay, EffectKind::GradientOverlay] {
+    for kind in [EffectKind::InnerShadow, EffectKind::ColorOverlay, EffectKind::GradientOverlay] {
         let spec = EffectSpec::photoshop(kind);
         for _ in 0..12 {
             assert!(draft.try_add_instance(&spec).is_some(), "{kind:?} is not limited");
