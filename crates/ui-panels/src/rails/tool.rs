@@ -5,17 +5,18 @@ use super::flyout::{FlyoutButton, SlotEdit};
 use super::words::RailWords;
 use crate::buttons::{ActiveLook, IconButton};
 use crate::contract::{
-    Access, Common, Component, Container, ContainerProps, Cx, FooterRegion, Gap, NoValue, Outcome, Pad, Pointer as _, Props as _, Role, Scroll,
-    Show as _, ShowContainer as _, Sizing, WordSetCx as _,
+    Access, Common, Component, Container, ContainerProps, Cx, FooterRegion, Gap, LeastWidth, NoValue, Outcome, Pad, Pointer as _, Props as _, Role,
+    Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
 };
 use crate::contract::{BodyCx, BodyLayout, MemoProps, MemoView, Outbox, PlainData, ThemeScope, Tracked};
 use crate::display::{Elide, Shade, TargetMark, Text};
+use crate::docking::divider::EdgeReach;
 use crate::docking::{DockGrid, DockSizes};
 use crate::layout::RowAlign;
 use crate::layout_components::{Row, Stack};
 use crate::runtime::access::{Name, part_key};
 use crate::runtime::commands::{ResolvedCommand, resolver_in};
-use crate::runtime::env::{AppValues, EnvValue, Label};
+use crate::runtime::env::{AppValues, Env, EnvValue, Label};
 use crate::style::{ComponentStyle, GlyphRole, StyleCx, SurfaceKind, TypeRole, UiTokens};
 use crate::tabs::TornOff;
 use craft_behavior::overlay::Side;
@@ -34,8 +35,8 @@ pub(crate) mod stories;
 #[cfg(feature = "suite")]
 pub(crate) mod trials;
 
-use data::row_groups;
 pub use data::{LastUsed, RailTool, SlotId, ToolSlot, ToolTips, remembered, shown_tool, visible_slots};
+use data::{row_groups, shown_of};
 use drag::RailDrop;
 pub(crate) use drag::SlotDrop;
 pub use drag::{DropAt, ToolDrag, ToolDropped, drop_in_slot};
@@ -216,6 +217,10 @@ pub struct ToolRail<'a, T: Value + MemoProps + PlainData + 'static> {
     /// It selects nothing.
     #[prop]
     reveal: Option<&'a T>,
+    /// An ordinary double-click on a tool slot's button opens its flyout, a one-row one for a one-tool slot, as in the
+    /// reference application; the rail still reports the double click. The Extra Tools slot does not take part.
+    #[prop(flag)]
+    double_click_flyouts: bool,
     /// The tips the tools' buttons and flyout rows show in place of the command tooltip, where a tool has one.
     #[prop]
     tips: Option<&'a dyn ToolTips<T>>,
@@ -266,6 +271,7 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
             captions: false,
             mark: None,
             reveal: None,
+            double_click_flyouts: false,
             tips: None,
             density: RailDensity::Regular,
             active_look: ActiveLook::Accent,
@@ -317,6 +323,10 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
     fn prepare(&mut self, ui: &Ui, width: f32, footer: impl FnMut(&mut Ui, RailFooter) + 'a) -> Draw<'a, T> {
         self.columns = usize::from(self.grid(ui, self.cells()).steps_within(width));
         self.props = std::mem::take(&mut self.props).roving(Roving::new(NavShape::wrapped_grid(self.columns)));
+        // Where the divider of the rail's dock column lies over the rail's end padding, the bar stands beside it.
+        if let Some(scroll) = &mut self.props.scroll {
+            *scroll = scroll.clear(Env::of(ui).get::<EdgeReach>().0);
+        }
         let footer: FooterFn<'a> = Box::new(footer);
         // A footer that scrolls stands in the body, under the slots; one that stays in view is the rail's footer region.
         let scrolled = if self.footer_scrolls {
@@ -343,6 +353,7 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
             tips: self.tips,
             mark: self.mark,
             reveal: self.reveal,
+            double_click_flyouts: self.double_click_flyouts,
             key: self.automation_key_ref().map(Arc::from),
             footer: scrolled,
         }
@@ -374,6 +385,7 @@ struct GridProps<'a, T: PlainData> {
     tips: Option<&'a HostTips<'a, T>>,
     mark: Option<&'a T>,
     reveal: Option<&'a T>,
+    double_click_flyouts: bool,
     /// The rail's automation key, which its slots and flyout rows are keyed under: a new key reruns the grid.
     key: Option<Arc<str>>,
     sent: Outbox<'a, RailEvent<T>>,
@@ -422,6 +434,7 @@ struct Draw<'a, T: PlainData> {
     tips: Option<&'a dyn ToolTips<T>>,
     mark: Option<&'a T>,
     reveal: Option<&'a T>,
+    double_click_flyouts: bool,
     key: Option<Arc<str>>,
     /// The host's footer when it scrolls with the slots ([`ToolRail::footer_scrolls`]).
     footer: Option<FooterFn<'a>>,
@@ -435,6 +448,9 @@ impl<T: Value + MemoProps + PlainData> Draw<'_, T> {
         let (columns, mut ran) = (self.columns, None);
         Stack::new()
             .fill_width()
+            // A least width makes the rail measure the stack again across the width its slots settle on, so a footer
+            // item whose height follows its width (a swatch pair that fills it) is measured as tall as it shows.
+            .least_width(LeastWidth::Points(1))
             .footer(|ui, _| footer(ui, RailFooter { columns }))
             .footer_rule()
             .footer_gap(Gap::Inline)
@@ -465,6 +481,7 @@ impl<T: Value + MemoProps + PlainData> Draw<'_, T> {
             tips: tips.as_ref(),
             mark: self.mark,
             reveal: self.reveal,
+            double_click_flyouts: self.double_click_flyouts,
             key: self.key.clone(),
             sent: Outbox::new(events),
         };
@@ -477,7 +494,22 @@ impl<T: Value + MemoProps + PlainData> Draw<'_, T> {
 /// each slot button, around which the rail takes drops.
 fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut Ui) -> (Option<Id>, Vec<(usize, Rect)>) {
     let GridProps {
-        slots, current, last_used, hidden, extras, editing, edit_current, columns, opens, captions, tear_off, tips, mark, reveal, ..
+        slots,
+        current,
+        last_used,
+        hidden,
+        extras,
+        editing,
+        edit_current,
+        columns,
+        opens,
+        captions,
+        tear_off,
+        tips,
+        mark,
+        reveal,
+        double_click_flyouts,
+        ..
     } = *props;
     let tips = tips.map(|tips| tips.tips);
     let visible = visible_slots(slots, hidden_in(hidden));
@@ -517,8 +549,8 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                         let props = SlotProps {
                                             slots,
                                             index: *index,
-                                            current,
-                                            last_used,
+                                            current: slot.tools.iter().any(|tool| tool.id == *current).then_some(current),
+                                            last_used: last_used.get(slot.id),
                                             hidden,
                                             editing,
                                             opens,
@@ -527,6 +559,7 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                             tips: tips.as_ref(),
                                             marked: row_of(mark),
                                             reveal: row_of(reveal),
+                                            double_click_flyouts,
                                             key: rail_key.clone(),
                                             row_keys: row_keys.clone(),
                                             sent: Outbox::new(&mut events),
@@ -675,13 +708,16 @@ impl<T: Value + MemoProps + PlainData> ExtraSlot<'_, T> {
 }
 
 /// What one slot's memoized view reads: the slot (by its index among the host's slots), the tool state its button
-/// shows, the rows of its tools that wear the mark or are revealed, and an outbox for what the button reports.
+/// shows, the rows of its tools that wear the mark or are revealed, and an outbox for what the button reports. The
+/// tool state is the slot's own, so a tool switch reruns only the slots it moves.
 #[derive(MemoProps)]
 struct SlotProps<'a, T: PlainData> {
     slots: &'a Tracked<Vec<ToolSlot<T>>>,
     index: usize,
-    current: &'a T,
-    last_used: &'a Tracked<LastUsed<T>>,
+    /// The host's current tool while the slot holds it.
+    current: Option<&'a T>,
+    /// The tool the slot remembers.
+    last_used: Option<&'a T>,
     hidden: Option<&'a Tracked<Vec<T>>>,
     editing: bool,
     opens: Side,
@@ -690,6 +726,7 @@ struct SlotProps<'a, T: PlainData> {
     tips: Option<&'a HostTips<'a, T>>,
     marked: Option<usize>,
     reveal: Option<usize>,
+    double_click_flyouts: bool,
     /// The rail's automation key, which the slot is keyed under by the tool it shows.
     key: Option<Arc<str>>,
     /// The key the slot's flyout rows are keyed under.
@@ -700,7 +737,8 @@ struct SlotProps<'a, T: PlainData> {
 /// One slot's button, with the mark beside it while the slot wears it. The result is the button's rect, `None` for a
 /// slot whose tools are all hidden.
 fn slot_button<T: Value + MemoProps + PlainData>(props: &mut SlotProps<'_, T>, ui: &mut Ui) -> Option<Rect> {
-    let SlotProps { slots, index, current, last_used, hidden, editing, opens, columns, tear_off, tips, marked, reveal, .. } = *props;
+    let SlotProps { slots, index, current, last_used, hidden, editing, opens, columns, tear_off, tips, marked, reveal, double_click_flyouts, .. } =
+        *props;
     let tips = tips.map(|tips| tips.tips);
     let slot = slots.get(index)?;
     let hidden = hidden_in(hidden);
@@ -718,9 +756,10 @@ fn slot_button<T: Value + MemoProps + PlainData>(props: &mut SlotProps<'_, T>, u
     } else {
         Cow::Owned(tools.iter().map(|tool| (*tool).clone()).collect())
     };
-    let shown = shown_tool(current, slot.id, &tools, last_used, enabled)?;
-    let selected = tools.iter().any(|tool| tool.id == *current);
+    let shown = shown_of(current, last_used, &tools, enabled)?;
+    let selected = current.is_some_and(|current| tools.iter().any(|tool| tool.id == *current));
     let mut button = FlyoutButton::new(&owned, &shown.id)
+        .double_click_opens(double_click_flyouts)
         .id_salt(("slot", slot.id))
         .selected(selected)
         .enabled((0..tools.len()).any(on))
