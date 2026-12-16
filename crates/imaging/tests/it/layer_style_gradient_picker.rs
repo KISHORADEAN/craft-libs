@@ -120,7 +120,14 @@ fn the_row_is_a_thumbnail_with_the_arrow_and_reverse_beside_it() {
 
     let (fixture, _host) = rig(sunset(), false);
     let reverse = named(&fixture, Role::CHECK_BOX, "Reverse").expect("Reverse").rect;
-    let gradient = fixture.by_label("Gradient").expect("the stop bar").rect;
+    // The page's Gradient section and the field both carry the name too: the stop bar is the smallest of them.
+    let gradient = fixture
+        .by_role(Role::GROUP)
+        .into_iter()
+        .filter(|target| name(fixture.tree(), target.node) == Some("Gradient"))
+        .map(|target| target.rect)
+        .min_by(|a, b| a.area().total_cmp(&b.area()))
+        .expect("the stop bar");
     assert!(reverse.top() >= gradient.bottom(), "without the dialog Reverse keeps its own row under the gradient");
 }
 
